@@ -1,0 +1,25 @@
+{
+  "name": "my-escrow-project",
+  "version": "1.0.0",
+  "scripts": {
+    "compile": "npx hardhat compile",
+    "simple-test": "node scripts/simple-test.js",
+    "enterprise-test": "node scripts/enterprise-test.js",
+    "full-test": "node scripts/full-test.js",
+    "start-blockchain": "npx hardhat node",
+    "deploy-local": "npx hardhat run scripts/deploy.js --network localhost",
+    "deploy-testnet": "npx hardhat run scripts/deploy.js --network goerli"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^4.0.0",
+    "hardhat": "^2.19.0"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^4.9.6",
+    "axios": "^1.6.0",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.2",
+    "ethers": "^6.8.0",
+    "express": "^4.18.2"
+  }
+}

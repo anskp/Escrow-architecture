@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+
+import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/access/Ownable.sol";
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+
+/**
+ * @title SimpleEscrow
+ * @dev Simplified escrow contract for tokenization platform
+ */
+contract SimpleEscrow is ReentrancyGuard, Ownable {
+    
+    enum EscrowStatus { 
+        Active, 
+        Completed, 
+        Cancelled 
+    }
+    
+    struct EscrowData {
+        uint256 escrowId;
+        address issuer;
+        address investor;
+        address tokenContract;
+        uint256 tokenAmount;
+        uint256 price;
+        string issuerDID;
+        string investorDID;
+        string tokenVC;
+        EscrowStatus status;
+        bool fundsDeposited;
+        bool tokensDeposited;
+    }
+    
+    mapping(uint256 => EscrowData) public escrows;
+    mapping(address => uint256[]) public userEscrows;
+    
+    uint256 public nextEscrowId = 1;
+    uint256 public feePercentage = 250; // 2.5%
+    address public feeRecipient;
+    
+    event EscrowCreated(uint256 indexed escrowId, address indexed issuer, address indexed investor);
+    event FundsDeposited(uint256 indexed escrowId, uint256 amount);
+    event TokensDeposited(uint256 indexed escrowId, uint256 amount);
+    event EscrowCompleted(uint256 indexed escrowId);
+    event EscrowCancelled(uint256 indexed escrowId);
+    
+    constructor(address _feeRecipient) {
+    feeRecipient = _feeRecipient;
+    }
+    
+    /**
+     * @dev Create new escrow agreement
+     */
+    function createEscrow(
+        address _investor,
+        address _tokenContract,
+        uint256 _tokenAmount,
+        uint256 _price,
+        string memory _issuerDID,
+        string memory _investorDID,
+        string memory _tokenVC
+    ) external returns (uint256) {
+        require(_investor != address(0), "Invalid investor");
+        require(_tokenContract != address(0), "Invalid token");
+        require(_price > 0, "Price must be greater than 0");
+        require(bytes(_issuerDID).length > 0, "Invalid issuer DID");
+        require(bytes(_investorDID).length > 0, "Invalid investor DID");
+        require(bytes(_tokenVC).length > 0, "Invalid token VC");
+        
+        uint256 escrowId = nextEscrowId++;
+        
+        escrows[escrowId] = EscrowData({
+            escrowId: escrowId,
+            issuer: msg.sender,
+            investor: _investor,
+            tokenContract: _tokenContract,
+            tokenAmount: _tokenAmount,
+            price: _price,
+            issuerDID: _issuerDID,
+            investorDID: _investorDID,
+            tokenVC: _tokenVC,
+            status: EscrowStatus.Active,
+            fundsDeposited: false,
+            tokensDeposited: false
+        });
+        
+        userEscrows[msg.sender].push(escrowId);
+        userEscrows[_investor].push(escrowId);
+        
+        emit EscrowCreated(escrowId, msg.sender, _investor);
+        return escrowId;
+    }
+    
+    /**
+     * @dev Investor deposits funds
+     */
+    function depositFunds(uint256 _escrowId) external payable nonReentrant {
+        EscrowData storage escrow = escrows[_escrowId];
+        require(msg.sender == escrow.investor, "Only investor can deposit funds");
+        require(escrow.status == EscrowStatus.Active, "Escrow not active");
+        require(!escrow.fundsDeposited, "Funds already deposited");
+        require(msg.value == escrow.price, "Incorrect payment amount");
+        
+        escrow.fundsDeposited = true;
+        emit FundsDeposited(_escrowId, msg.value);
+        
+        // Auto-complete if both deposits are made
+        if (escrow.tokensDeposited) {
+            _completeEscrow(_escrowId);
+        }
+    }
+    
+    /**
+     * @dev Issuer deposits tokens
+     */
+    function depositTokens(uint256 _escrowId) external nonReentrant {
+        EscrowData storage escrow = escrows[_escrowId];
+        require(msg.sender == escrow.issuer, "Only issuer can deposit tokens");
+        require(escrow.status == EscrowStatus.Active, "Escrow not active");
+        require(!escrow.tokensDeposited, "Tokens already deposited");
+        
+        // Transfer tokens to this contract
+        IERC20(escrow.tokenContract).transferFrom(
+            msg.sender, 
+            address(this), 
+            escrow.tokenAmount
+        );
+        
+        escrow.tokensDeposited = true;
+        emit TokensDeposited(_escrowId, escrow.tokenAmount);
+        
+        // Auto-complete if both deposits are made
+        if (escrow.fundsDeposited) {
+            _completeEscrow(_escrowId);
+        }
+    }
+    
+    /**
+     * @dev Complete escrow and transfer assets
+     */
+    function _completeEscrow(uint256 _escrowId) internal {
+        EscrowData storage escrow = escrows[_escrowId];
+        escrow.status = EscrowStatus.Completed;
+        
+        // Calculate fee
+        uint256 fee = (escrow.price * feePercentage) / 10000;
+        uint256 issuerPayment = escrow.price - fee;
+        
+        // Transfer payment to issuer
+        payable(escrow.issuer).transfer(issuerPayment);
+        
+        // Transfer fee to fee recipient
+        if (fee > 0) {
+            payable(feeRecipient).transfer(fee);
+        }
+        
+        // Transfer tokens to investor
+        IERC20(escrow.tokenContract).transfer(escrow.investor, escrow.tokenAmount);
+        
+        emit EscrowCompleted(_escrowId);
+    }
+    
+    /**
+     * @dev Cancel escrow (only if not both deposited)
+     */
+    function cancelEscrow(uint256 _escrowId) external nonReentrant {
+        EscrowData storage escrow = escrows[_escrowId];
+        require(
+            msg.sender == escrow.issuer || msg.sender == escrow.investor,
+            "Only parties can cancel"
+        );
+        require(escrow.status == EscrowStatus.Active, "Escrow not active");
+        require(
+            !(escrow.fundsDeposited && escrow.tokensDeposited),
+            "Cannot cancel after both deposits"
+        );
+        
+        escrow.status = EscrowStatus.Cancelled;
+        
+        // Refund funds if deposited
+        if (escrow.fundsDeposited) {
+            payable(escrow.investor).transfer(escrow.price);
+        }
+        
+        // Refund tokens if deposited
+        if (escrow.tokensDeposited) {
+            IERC20(escrow.tokenContract).transfer(escrow.issuer, escrow.tokenAmount);
+        }
+        
+        emit EscrowCancelled(_escrowId);
+    }
+    
+    /**
+     * @dev Get escrow details
+     */
+    function getEscrow(uint256 _escrowId) external view returns (EscrowData memory) {
+        return escrows[_escrowId];
+    }
+    
+    /**
+     * @dev Get user's escrows
+     */
+    function getUserEscrows(address _user) external view returns (uint256[] memory) {
+        return userEscrows[_user];
+    }
+}
